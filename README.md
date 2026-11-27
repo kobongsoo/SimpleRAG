@@ -63,7 +63,7 @@ Rust 판은 같은 질의에 Python 판과 근거 · 답변이 글자까지 같�
 |---|---|---|
 | 추출 | **struct_docparse.dll** — 문서를 제목 · 문단 · 표 · 목록 블록으로 읽음(PDF · DOCX · PPTX · XLSX · HWPX · HWP · DOC · HTML · MD 등) | 분리 전 내장 파서와 결과 같음(실문서 84건) |
 | OCR | 스캔 PDF 쪽 · 그림 파일 — PP-OCRv6 검출 + 한국어 PP-OCRv5 인식, 누운 쪽은 바로 세워 읽음(DLL 0.1.1) | 운영 PDF 의 8~10% 쪽이 스캔 |
-| 청킹 | structured 128토큰 / 16 겹침 — 절 경계 유지, `[문서명 > 절]` 접두, 표 조각엔 머리글 다시 붙임 | 512 대비 TTFT 3.3배 |
+| 청킹 | structured 128토큰 / 16 겹침 — 절 경계 유지, `[문서명 > 절]` 접두, 표 조각엔 머리글 다시 붙임. DLL 0.3.0 부터는 **DLL 이 같은 규칙으로 잘라 준다**(옛 DLL 이거나 `SIMPLERAG_DLL_CHUNK=0` 이면 `chunk.rs`) | 512 대비 TTFT 3.3배 · DLL 청크 = chunk.rs 청크(실문서 62건 × 설정 4가지) |
 | 임베딩 | e5-small-ko ONNX int8 (384차원) | fp32 대비 2.5배 |
 | 검색 | dense 10 + BM25 10 → RRF → 리랭킹(bge-reranker-base int8, iGPU 일 때) → 근거 3건 | top-3 이 실측 포화점 |
 | 관련 근거 판정 | 리랭커 점수 + 질문 · 근거 핵심 낱말 겹침 — 관련 근거가 없으면 "답변할 수 없습니다" | 리랭커 점수만으로는 못 가름 |
@@ -98,16 +98,16 @@ git clone https://github.com/kobongsoo/SimpleRAG.git
 **방법 A — GitHub Releases 에서 받기 (빌드 없음, 권장)**
 
 1. [Struct-DocParse-OCR-rust Releases](https://github.com/kobongsoo/Struct-DocParse-OCR-rust/releases) 에서 최신
-   `struct_docparse-<버전>-<커밋>-windows-x64.zip` 을 받는다(지금 **0.1.1**).
+   `struct_docparse-<버전>-<커밋>-windows-x64.zip` 을 받는다(지금 **0.3.0** — 블록 단위 청킹 포함).
 2. 아무 곳에나 푼다. 안에 `struct_docparse-…-windows-x64\lib\struct_docparse.dll` 이 있다
    (같은 `lib\` 에 pdfium · onnxruntime · OCR 모델도 함께 들어 있다).
 3. 2~3단계를 하기 전에 **`SDP_DIST` 에 그 풀린 폴더**를 알려 준다.
 
 ```powershell
 # 예: gh CLI 로 받기 (브라우저로 받아도 된다)
-gh release download v0.1.1 -R kobongsoo/Struct-DocParse-OCR-rust -p "*windows-x64.zip" -D C:\sdp
-Expand-Archive C:\sdp\struct_docparse-0.1.1-a3a7091-windows-x64.zip C:\sdp
-$env:SDP_DIST = "C:\sdp\struct_docparse-0.1.1-a3a7091-windows-x64"
+gh release download v0.3.0 -R kobongsoo/Struct-DocParse-OCR-rust -p "*windows-x64.zip" -D C:\sdp
+Expand-Archive C:\sdp\struct_docparse-0.3.0-792fa93-windows-x64.zip C:\sdp
+$env:SDP_DIST = "C:\sdp\struct_docparse-0.3.0-792fa93-windows-x64"
 ```
 
 **방법 B — 소스에서 빌드**

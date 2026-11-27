@@ -394,6 +394,11 @@ pub fn chunk_params() -> Value {
         p.insert("sentence_split".into(), json!(c.chunk_sentence_split));
         p.insert("hard_max".into(), json!(c.chunk_hard_max));
         p.insert("blocks_version".into(), json!(crate::docparse::blocks_version()));
+        // DLL 청킹 버전 — 1 은 chunk.rs(CHUNKER_VERSION 2)와 같은 청크라 기록하지 않는다(기존 색인을 그대로 이어 쓰게).
+        //   DLL 이 청킹 규칙을 바꿔 2 이상이 되면 키가 생겨 재구축을 요구한다
+        if let Some(v) = crate::docparse::chunk_version().filter(|v| *v > 1) {
+            p.insert("dll_chunk_version".into(), json!(v));
+        }
         if c.pdf_infer_headings {
             p.insert("pdf_headings".into(), json!(true));
         }
@@ -1003,7 +1008,10 @@ fn extract_blocks_keep(path: &str, name: &str, tok: &crate::tok::Tok, keep: Opti
     }
     let text = doc.full_text();
     let n_rows: usize = doc.blocks.iter().filter(|b| b.kind == crate::docmodel::blocks::TABLE).map(|b| b.rows.as_ref().map(|r| r.len()).unwrap_or(0)).sum();
-    let metas = if cfg().chunk_mode == "structured" {
+    // 문서 파서 DLL 이 잘라 준 청크가 있으면 그대로(0.3.0~ — chunk.rs 와 같은 규칙 · 같은 결과), 없으면 여기서 자른다
+    let metas = if let Some(ch) = doc.dll_chunks.take() {
+        ch
+    } else if cfg().chunk_mode == "structured" {
         split_blocks(&mut doc, tok, None)
     } else {
         split_text(&text, tok, None, None).into_iter().map(|t| crate::chunk::ChunkMeta {

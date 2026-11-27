@@ -1094,7 +1094,12 @@ fn extract_blocks_preview(path: &str, chars: usize, dump: Option<&str>) -> i32 {
             return 1;
         }
     };
-    let chunks = crate::chunk::split_blocks(&mut doc, &tok, None);
+    // 문서 파서 DLL 이 잘라 준 청크가 있으면 그것(색인과 같은 청크), 없으면 chunk.rs 로
+    let (chunks, by) = match doc.dll_chunks.take() {
+        Some(c) => (c, "문서 파서 DLL"),
+        None => (crate::chunk::split_blocks(&mut doc, &tok, None), "SimpleRAG chunk.rs"),
+    };
+    outln(&format!("청킹    : {}", by));
     let mut lens: Vec<usize> = chunks.iter().map(|c| tok.tlen(&c.text)).collect();
     lens.sort();
     if lens.is_empty() {

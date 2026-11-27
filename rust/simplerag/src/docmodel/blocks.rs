@@ -128,6 +128,7 @@ impl Block {
 // -필드: pages    = 쪽·슬라이드·시트 수
 // -필드: warnings = 경고 문장
 // -필드: ocr      = OCR 상태(남은 쪽 · OCR 글이 든 쪽) — struct_docparse.dll 결과의 ocr 필드
+// -필드: dll_chunks = DLL 이 잘라 준 청크(struct_docparse 0.3.0~ 청킹). None 이면 SimpleRAG 가 chunk.rs 로 자른다
 //------------------------------------------------------------------
 #[derive(Debug, Clone, Default)]
 pub struct Document {
@@ -138,6 +139,7 @@ pub struct Document {
     pub pages: Option<i64>,
     pub warnings: Vec<String>,
     pub ocr: crate::ocr::DocOcr,
+    pub dll_chunks: Option<Vec<crate::chunk::ChunkMeta>>,
 }
 
 impl Document {

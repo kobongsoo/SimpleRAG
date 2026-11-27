@@ -45,6 +45,7 @@ type FnFree = unsafe extern "C" fn(*mut c_char);
 // -필드: h        = sdp_open 이 준 핸들
 // -필드: version  = "0.1.0 blocks=5 ocr=…"
 // -필드: blocks_version = DLL 의 추출 결과 버전(재인덱싱 판정)
+// -필드: chunk_version  = DLL 의 청킹 버전(0.3.0~ "chunk=1"). None 이면 청킹을 못 하는 옛 DLL
 // -필드: 나머지   = DLL 함수
 //------------------------------------------------------------------
 struct Dll {
@@ -52,6 +53,7 @@ struct Dll {
     h: usize,
     version: String,
     blocks_version: i64,
+    chunk_version: Option<i64>,
     parse: FnPathOptOut,
     extract_text: FnExtractText,
     ocr_pages: FnOcrPages,
@@ -158,10 +160,13 @@ fn load() -> Result<Dll, String> {
         let version = CStr::from_ptr(version_fn()).to_string_lossy().into_owned();
         let blocks_version = version.split_whitespace().find_map(|w| w.strip_prefix("blocks=")?.parse().ok())
             .unwrap_or(crate::indexer::BLOCKS_VERSION);
+        // 청킹 지원 — 버전 글에 chunk= 가 있으면(0.3.0~)
+        let chunk_version = version.split_whitespace().find_map(|w| w.strip_prefix("chunk=")?.parse().ok());
         Ok(Dll {
             h: h as usize,
             version,
             blocks_version,
+            chunk_version,
             parse: sym!(FnPathOptOut, b"sdp_parse\0"),
             extract_text: sym!(FnExtractText, b"sdp_extract_text\0"),
             ocr_pages: sym!(FnOcrPages, b"sdp_ocr_pages\0"),
@@ -204,6 +209,81 @@ pub fn available() -> Result<String, String> {
 //------------------------------------------------------------------
 pub fn blocks_version() -> i64 {
     dll().map(|d| d.blocks_version).unwrap_or(crate::indexer::BLOCKS_VERSION)
+}
+
+// DLL 청킹 버전 — 청킹을 못 하는 옛 DLL 이거나 DLL 을 못 쓰면 None
+pub fn chunk_version() -> Option<i64> {
+    dll().ok().and_then(|d| d.chunk_version)
+}
+
+// DLL 청킹을 이번 실행에서 끈다(설정이 DLL 검사에 걸린 경우) — 그 뒤로는 SimpleRAG chunk.rs 로 자른다
+static DLL_CHUNK_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+//------------------------------------------------------------------
+// DLL 청킹 호출 옵션 (struct_docparse 0.3.0~, 블록청킹 설계서 §8)
+//=> SimpleRAG config.yaml chunk.* 와 임베딩 모델의 tokenizer.json 을 그대로 넘겨, DLL 이 chunk.rs 와 같은 청크를 내게 한다.
+//   설정은 열 때가 아니라 호출마다 넘긴다 — 값이 DLL 검사에 걸려도 그 호출만 실패하고 열기(파싱 전체)는 살아 있게.
+//    1) 옛 DLL(chunk= 없음) · SIMPLERAG_DLL_CHUNK=0 · 앞에서 끈 경우 · tokenizer.json 이 없으면 None
+//    2) chunk.mode 가 structured 가 아니면 fixed(SimpleRAG 와 같은 뜻)
+//
+// -in: 없음
+//
+// -out: Some(호출 옵션 chunk 객체) / None = SimpleRAG 가 자른다
+// -out: error = 예외 없음
+//------------------------------------------------------------------
+fn chunk_call_opts() -> Option<Value> {
+    if DLL_CHUNK_OFF.load(std::sync::atomic::Ordering::Relaxed) || chunk_version().is_none() {
+        return None;
+    }
+    if std::env::var("SIMPLERAG_DLL_CHUNK").map(|v| v.trim() == "0").unwrap_or(false) {
+        return None;
+    }
+    let c = cfg();
+    let tok = pyutil::join(&c.model_dir, "tokenizer.json");
+    if !std::path::Path::new(&tok).is_file() {
+        return None;
+    }
+    // DLL 은 0 이상 정수만 받는다 — 음수 설정이면 SimpleRAG 가 자른다
+    let u = |x: i64| -> Option<u64> { u64::try_from(x).ok() };
+    Some(json!({
+        "enabled": true,
+        "tokenizer": tok,
+        "unit": "tokens",
+        "mode": if c.chunk_mode == "structured" { "structured" } else { "fixed" },
+        "tokens": u(c.chunk_tokens)?, "overlap": u(c.chunk_overlap)?, "min_tokens": u(c.min_chunk_tokens)?,
+        "table_header_max_tokens": u(c.table_header_max_tokens)?, "table_whole": u(c.chunk_table_whole)?,
+        "overflow_ratio": c.chunk_overflow_ratio, "sentence_split": c.chunk_sentence_split, "hard_max": u(c.chunk_hard_max)?,
+    }))
+}
+
+// DLL 청크 출처 → SimpleRAG 값 (doc_from_json 처럼 모르는 출처는 parser — 예: 본문 밖 글 "extra")
+fn chunk_source(s: &str) -> &str {
+    match s {
+        "parser" | "inferred" | "regex" | "ocr" | "legacy" | "" => s,
+        _ => "parser",
+    }
+}
+
+//------------------------------------------------------------------
+// 결과의 chunks → ChunkMeta 목록 (DLL 청크 JSON 은 chunk.rs dump_chunks 와 같은 모양)
+//
+// -in: v = sdp_parse 결과
+//
+// -out: Some(청크 목록) — chunks 가 없으면 None
+// -out: error = 예외 없음(빠진 필드는 None · 빈 값)
+//------------------------------------------------------------------
+fn chunks_from_json(v: &Value) -> Option<Vec<crate::chunk::ChunkMeta>> {
+    let arr = v.get("chunks")?.as_array()?;
+    Some(arr.iter().map(|c| crate::chunk::ChunkMeta {
+        text: c.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        section_id: c.get("section_id").and_then(|x| x.as_i64()),
+        path: c.get("path").and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect()).unwrap_or_default(),
+        source: chunk_source(c.get("source").and_then(|x| x.as_str()).unwrap_or("")).to_string(),
+        page_from: c.get("page_from").and_then(|x| x.as_i64()),
+        page_to: c.get("page_to").and_then(|x| x.as_i64()),
+        page: c.get("page").and_then(|x| x.as_i64()),
+    }).collect())
 }
 
 impl Dll {
@@ -261,10 +341,35 @@ pub fn parse(path: &str, title: Option<&str>, keep: Option<Vec<usize>>) -> Resul
     if let Some(k) = &keep {
         opts["keep_pages"] = json!(k);
     }
-    let (p, o) = (cs(path), cs(&opts.to_string()));
-    let mut out: *mut c_char = std::ptr::null_mut();
-    let rc = unsafe { (d.parse)(d.hp(), p.as_ptr(), o.as_ptr(), &mut out) };
-    let v = match d.take(rc, out) {
+    // DLL 이 청킹도 하게(0.3.0~) — 결과의 chunks 를 doc.dll_chunks 로 받는다
+    let chunk = chunk_call_opts();
+    if let Some(c) = &chunk {
+        opts["chunk"] = c.clone();
+    }
+    let p = cs(path);
+    // 한 번 부르기 — 호출 옵션 JSON 을 주고 결과를 받는다
+    let call = |o: &Value| -> Result<Value, String> {
+        let o = cs(&o.to_string());
+        let mut out: *mut c_char = std::ptr::null_mut();
+        let rc = unsafe { (d.parse)(d.hp(), p.as_ptr(), o.as_ptr(), &mut out) };
+        d.take(rc, out)
+    };
+    let mut r = call(&opts);
+    // 청킹 설정이 DLL 검사에 걸렸으면(오류문에 chunk) 청킹 없이 다시 — 이번 실행은 SimpleRAG 가 자른다
+    if let (Err(e), Some(_)) = (&r, &chunk) {
+        if e.contains("chunk") {
+            if let Some(m) = opts.as_object_mut() {
+                m.remove("chunk");
+            }
+            let again = call(&opts);
+            if again.is_ok() {
+                DLL_CHUNK_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+                crate::cli::log(&format!("문서 파서 청킹을 쓸 수 없어 SimpleRAG 청킹으로 자릅니다: {}", e));
+            }
+            r = again;
+        }
+    }
+    let v = match r {
         Ok(v) => v,
         Err(e) => {
             // 실패한 문서의 옛 OCR 상태는 지운다(지금과 같은 동작)
@@ -274,7 +379,9 @@ pub fn parse(path: &str, title: Option<&str>, keep: Option<Vec<usize>>) -> Resul
             return Err(e);
         }
     };
-    let doc = doc_from_json(&v);
+    let mut doc = doc_from_json(&v);
+    // DLL 청크 — 청킹을 켠 호출에만 결과에 있다
+    doc.dll_chunks = chunks_from_json(&v);
     if keep.is_none() {
         crate::ocr::note(path, doc.ocr.clone());
     }
