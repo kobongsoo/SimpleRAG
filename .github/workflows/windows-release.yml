@@ -1,0 +1,47 @@
+# ------------------------------------------------------------------
+# MoAISearch 윈도우 설치 파일 빌드 (수동 실행)
+# => 지난 판 설치 파일의 런타임 · 모델 + 새 exe · 문서 파서 DLL 로 설치 파일을 만들고 시험한다.
+#    결과 설치 파일은 아티팩트로 남긴다 — 릴리스 게시(MoAI-S 저장소)는 사람이 내려받아 올린다.
+# - 실행 : Actions → windows-release → Run workflow (또는 gh workflow run windows-release.yml)
+# ------------------------------------------------------------------
+name: windows-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      sdp_ref:
+        description: "문서 파서 DLL 저장소(Struct-DocParse-OCR-rust) 태그 · 브랜치"
+        default: "v0.7.0"
+      base_tag:
+        description: "런타임 · 모델을 가져올 지난 판 MoAI-S 릴리스 태그"
+        default: "v0.1.7"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      # SimpleRAG 와 문서 파서 저장소를 나란히 받는다(build_dist.ps1 과 같은 배치)
+      - uses: actions/checkout@v4
+        with:
+          path: SimpleRAG
+      - uses: actions/checkout@v4
+        with:
+          repository: kobongsoo/Struct-DocParse-OCR-rust
+          ref: ${{ inputs.sdp_ref }}
+          path: Struct-DocParse-OCR-rust
+      - name: 빌드 · 시험 · 설치 파일
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDP_ROOT: ${{ github.workspace }}\Struct-DocParse-OCR-rust
+        run: |
+          chcp 65001
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          ./SimpleRAG/rust/ci_build_release.ps1 -BaseTag "${{ inputs.base_tag }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoAISearch-setup
+          path: SimpleRAG/dist-rust/MoAISearch_Setup_*.exe
+          compression-level: 0
+          retention-days: 7

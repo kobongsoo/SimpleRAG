@@ -16,7 +16,7 @@
 | **`simplerag-rs.exe`** | CLI · 워커 — `index` · `search` · `ask` · `chat` · `status` · `extract` 등 |
 | `struct_docparse.dll` | 문서 파싱 · 스캔 OCR — 별도 저장소 [Struct-DocParse-OCR-rust](https://github.com/kobongsoo/Struct-DocParse-OCR-rust) |
 
-> 지금 운영판은 **Rust 판**(`rust/`, 0.1.5)이다. 처음 만든 Python 판(`src/simplerag`, `RAGSearchBox/`)은 측정 · 비교용으로 남아 있다.
+> 지금 운영판은 **Rust 판**(`rust/`, 0.1.8)이다. 처음 만든 Python 판(`src/simplerag`, `RAGSearchBox/`)은 측정 · 비교용으로 남아 있다.
 > 모든 설계 값은 이 PC 에서의 실측에 근거한다. 측정 기록 `results/REPORT.md` 는 로컬 전용이라 저장소에 없다.
 
 ---
@@ -98,16 +98,16 @@ git clone https://github.com/kobongsoo/SimpleRAG.git
 **방법 A — GitHub Releases 에서 받기 (빌드 없음, 권장)**
 
 1. [Struct-DocParse-OCR-rust Releases](https://github.com/kobongsoo/Struct-DocParse-OCR-rust/releases) 에서 최신
-   `struct_docparse-<버전>-<커밋>-windows-x64.zip` 을 받는다(지금 **0.3.0** — 블록 단위 청킹 포함).
+   `struct_docparse-<버전>-<커밋>-windows-x64.zip` 을 받는다(지금 **0.7.0** — 블록 단위 청킹 · PDF 구조 · 조문 문서 제목 포함).
 2. 아무 곳에나 푼다. 안에 `struct_docparse-…-windows-x64\lib\struct_docparse.dll` 이 있다
    (같은 `lib\` 에 pdfium · onnxruntime · OCR 모델도 함께 들어 있다).
 3. 2~3단계를 하기 전에 **`SDP_DIST` 에 그 풀린 폴더**를 알려 준다.
 
 ```powershell
 # 예: gh CLI 로 받기 (브라우저로 받아도 된다)
-gh release download v0.3.0 -R kobongsoo/Struct-DocParse-OCR-rust -p "*windows-x64.zip" -D C:\sdp
-Expand-Archive C:\sdp\struct_docparse-0.3.0-792fa93-windows-x64.zip C:\sdp
-$env:SDP_DIST = "C:\sdp\struct_docparse-0.3.0-792fa93-windows-x64"
+gh release download v0.7.0 -R kobongsoo/Struct-DocParse-OCR-rust -p "*windows-x64.zip" -D C:\sdp
+Expand-Archive C:\sdp\struct_docparse-0.7.0-1feb569-windows-x64.zip C:\sdp
+$env:SDP_DIST = "C:\sdp\struct_docparse-0.7.0-1feb569-windows-x64"
 ```
 
 **방법 B — 소스에서 빌드**
@@ -158,7 +158,7 @@ powershell -ExecutionPolicy Bypass -File rust\build_dist.ps1
 
 - 설정(`config.yaml` · `RAGSearchBox.ini`)과 색인은 **이미 있으면 덮어쓰지 않는다**.
 - MoAISearch 가 켜져 있으면 잠긴 exe · DLL 만 건너뛰고 알려 준다 — 트레이에서 끄고 다시 실행한다.
-- **DLL 만 바꿀 때**: 1단계(새 Releases 묶음 또는 다시 빌드) 뒤 이 3단계만 다시 한다. DLL 의 `blocks_version` 이 같으면 색인은 그대로 쓴다.
+- **DLL 만 바꿀 때**: 1단계(새 Releases 묶음 또는 다시 빌드) 뒤 이 3단계만 다시 한다. DLL 의 `blocks_version` · 청킹 버전만 올라간 것이면 색인은 그대로 이어 쓰고, 새로 더하거나 바뀐 문서부터 새 구조로 읽는다(0.1.8).
 
 ### 4단계 — (선택) 설치 파일
 

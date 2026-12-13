@@ -469,8 +469,10 @@ pub fn check_chunk_params(state: &mut State, rebuild: bool, log: &mut dyn FnMut(
     //   5 → 6 은 스캔(OCR) 문서의 블록만 바뀌고 일반 문서는 글자 하나까지 같다. 전체 재구축(수 시간)을 요구하지 않고,
     //   이미 색인된 스캔 문서는 그 문서가 다시 색인될 때 새 구조로 바뀐다
     if !params_eq(&rec, &params) && only_blocks_newer(&rec, &params) {
-        log(&format!("  ℹ️ 문서 파서 블록 버전 {} → {} — 스캔 문서 구조만 바뀌어 재구축 없이 이어서 씁니다",
-            pyshow(rec.get("blocks_version")), pyshow(params.get("blocks_version"))));
+        // [bong][2026-12-14] 청킹 버전도 함께 알린다 — 이미 색인된 문서는 다시 색인될 때 새 구조로 바뀐다
+        log(&format!("  ℹ️ 문서 파서 버전 블록 {} → {} · 청킹 {} → {} — 재구축 없이 이어서 씁니다(새로 더하거나 바뀐 문서부터 새 구조)",
+            pyshow(rec.get("blocks_version")), pyshow(params.get("blocks_version")),
+            pyshow(rec.get("dll_chunk_version")), pyshow(params.get("dll_chunk_version"))));
         state.insert("chunk_params".into(), params.clone());
         return Ok(params);
     }
@@ -484,28 +486,62 @@ pub fn check_chunk_params(state: &mut State, rebuild: bool, log: &mut dyn FnMut(
 }
 
 //------------------------------------------------------------------
-// 기록과 지금 청킹 설정이 "블록 버전만 5 이상에서 더 커진 것" 인가
-//=> 문서 파서 DLL 이 올린 blocks_version 은 스캔(OCR) 문서의 블록만 바꾼다(5 → 6 = OCR 구조 분석).
+// 기록과 지금 청킹 설정이 "문서 파서 DLL 버전 값만 올라간 것" 인가
+//=> 문서 파서 DLL 이 올린 blocks_version 은 일부 문서의 블록만 바꾼다(5 → 6 = OCR 구조 분석, 11 = PDF 조문 제목).
 //   그 밖의 키(토큰 · 겹침 · 청킹 방식 등)가 하나라도 다르면 false — 그때는 지금처럼 재구축을 요구한다.
-//    1) 두 쪽 모두 blocks_version 이 있고, 기록 값이 5 이상이며 지금 값이 더 커야 한다
-//    2) blocks_version 을 뺀 나머지 키가 모두 같아야 한다
+//    1) 두 쪽 모두 blocks_version 이 있고, 기록 값이 5 이상이며 지금 값이 같거나 더 커야 한다
+//    2) DLL 청킹 버전(dll_chunk_version, 기록에 없으면 1)도 같거나 더 커야 한다
+//    3) 두 값 중 하나는 실제로 올라가야 한다(둘 다 같으면 "설정이 다른" 경우라 false)
+//    4) 두 버전 키를 뺀 나머지 키가 모두 같아야 한다
+// [bong][2026-12-14] DLL 0.7.0 청킹 버전 2 도 재구축 없이 이어 쓰기
+//   => 청킹 2 는 "표 머리글만 든 청크를 내지 않는다" 한 가지라(0.5.0) 수 시간 재구축을 요구할 만큼 크지 않다.
+//      이미 색인된 문서는 그 문서가 다시 색인될 때(추가 · 수정) 새 블록 · 새 청크로 바뀐다.
 //
 // -in: rec    = 인덱스에 기록된 청킹 설정
 // -in: params = 지금 청킹 설정(chunk_params)
 //
-// -out: true = 블록 버전만 올라감(재구축 없이 이어서 써도 됨)
+// -out: true = DLL 버전 값만 올라감(재구축 없이 이어서 써도 됨)
 // -out: error = 없음
 //------------------------------------------------------------------
 fn only_blocks_newer(rec: &Value, params: &Value) -> bool {
+    // 0) 둘 다 객체여야 비교할 수 있다
     let (Some(r), Some(p)) = (rec.as_object(), params.as_object()) else { return false };
-    let (Some(rv), Some(pv)) = (r.get("blocks_version").and_then(|v| v.as_i64()), p.get("blocks_version").and_then(|v| v.as_i64())) else { return false };
+
+    // 1) 블록 버전 — 두 쪽 모두 있어야 한다
+    let (Some(rec_blocks), Some(now_blocks)) = (r.get("blocks_version").and_then(|v| v.as_i64()), p.get("blocks_version").and_then(|v| v.as_i64())) else { return false };
     // 5 미만은 DLL 분리 전 SimpleRAG 자체 판 — 그 변화는 일반 문서도 바꿨으므로 그대로 재구축
-    if rv < 5 || pv <= rv {
+    if rec_blocks < 5 {
         return false;
     }
-    // 블록 버전을 뺀 나머지가 모두 같아야 한다
+    // 내려간 것은 이어 쓰지 않는다(옛 DLL 로 되돌린 경우)
+    if now_blocks < rec_blocks {
+        return false;
+    }
+
+    // 2) DLL 청킹 버전 — 키가 없으면 1(chunk.rs 와 같은 청크라 기록하지 않은 값)
+    let rec_chunk = r.get("dll_chunk_version").and_then(|v| v.as_i64()).unwrap_or(1);
+    let now_chunk = p.get("dll_chunk_version").and_then(|v| v.as_i64()).unwrap_or(1);
+    if now_chunk < rec_chunk {
+        return false;
+    }
+
+    // 3) 둘 중 하나는 올라가야 한다
+    let blocks_up = now_blocks > rec_blocks;  // 블록 버전이 올라갔나
+    let chunk_up = now_chunk > rec_chunk;     // 청킹 버전이 올라갔나
+    if !blocks_up && !chunk_up {
+        return false;
+    }
+
+    // 4) 두 버전 키를 뺀 나머지가 모두 같아야 한다
     let strip = |m: &Map<String, Value>| -> Value {
-        Value::Object(m.iter().filter(|(k, _)| k.as_str() != "blocks_version").map(|(k, v)| (k.clone(), v.clone())).collect())
+        let mut rest = Map::new();
+        for (key, value) in m.iter() {
+            let is_version_key = key.as_str() == "blocks_version" || key.as_str() == "dll_chunk_version";
+            if !is_version_key {
+                rest.insert(key.clone(), value.clone());
+            }
+        }
+        Value::Object(rest)
     };
     params_eq(&strip(r), &strip(p))
 }
@@ -528,6 +564,20 @@ mod blocks_version_tests {
         assert!(!only_blocks_newer(&json!({"tokens": 128, "blocks_version": 4}), &json!({"tokens": 128, "blocks_version": 6})));
         // 기록에 블록 버전이 없음
         assert!(!only_blocks_newer(&json!({"tokens": 128}), &json!({"tokens": 128, "blocks_version": 6})));
+    }
+
+    // [bong][2026-12-14] DLL 0.3.0(블록 8 · 청킹 1) → 0.7.0(블록 11 · 청킹 2) 는 이어서 쓴다
+    #[test]
+    fn dll_chunk_version_bump_is_allowed() {
+        let rec = json!({"tokens": 128, "blocks_version": 8});
+        // 블록 · 청킹 둘 다 올라감
+        assert!(only_blocks_newer(&rec, &json!({"tokens": 128, "blocks_version": 11, "dll_chunk_version": 2})));
+        // 청킹만 올라감
+        assert!(only_blocks_newer(&rec, &json!({"tokens": 128, "blocks_version": 8, "dll_chunk_version": 2})));
+        // 청킹이 내려감(옛 DLL 로 되돌림)
+        assert!(!only_blocks_newer(&json!({"tokens": 128, "blocks_version": 8, "dll_chunk_version": 2}), &json!({"tokens": 128, "blocks_version": 11})));
+        // 다른 키도 바뀜
+        assert!(!only_blocks_newer(&rec, &json!({"tokens": 256, "blocks_version": 11, "dll_chunk_version": 2})));
     }
 }
 
