@@ -169,6 +169,19 @@ powershell -ExecutionPolicy Bypass -File rust\build_installer.ps1
 → `dist-rust\MoAISearch_Setup_<버전>.exe` (버전은 `rust\ragsearchbox\Cargo.toml`). DLL 도 함께 설치된다.
 자세한 절차는 [doc/MoAISearch-설치파일-빌드-설명서-20261102.html](doc/MoAISearch-설치파일-빌드-설명서-20261102.html).
 
+### Windows PC 없이 — GitHub Actions 로 설치 파일 만들기 (0.1.8~)
+
+개발 PC 의 Python 배포본 없이, **지난 판 설치 파일**에 든 런타임 · 모델을 재사용해 새 exe · 문서 파서 DLL(MSVC 빌드)로 바꿔 끼운다.
+
+```bash
+gh workflow run windows-release.yml -R kobongsoo/SimpleRAG -f sdp_ref=v0.7.0 -f base_tag=v0.1.7
+gh run download <실행 번호> -R kobongsoo/SimpleRAG -n MoAISearch-setup     # → MoAISearch_Setup_<버전>.exe
+```
+
+- 하는 일(`rust/ci_build_release.ps1`): 지난 판 조용히 설치 → DLL 빌드 → `cargo test` · 빌드 → `dist-rust` 조립 → 시험 문서 색인 · 검색 · 질문 · **지난 판 색인 이어 쓰기** 시험 → 설치 파일 → 다시 설치해 파일 버전 확인 (약 25분)
+- 라이선스 문서(`LICENSES_*.txt`)는 지난 판 것을 그대로 쓴다 — 원문 폴더 `licenses\` 가 저장소에 없다
+- 답변 모델 · 런타임을 바꾸는 판은 이 방법으로 만들 수 없다(지난 판 것을 그대로 쓰므로) — 개발 PC 에서 2~4단계로
+
 ---
 
 ## 실행
